@@ -246,6 +246,35 @@ body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
 .piece.hp{animation:hg .6s ease-in-out infinite;outline:2px solid var(--red);outline-offset:2px}
 @keyframes hg{0%,100%{box-shadow:0 0 0 0 rgba(229,115,115,.5)}50%{box-shadow:0 0 12px 4px rgba(229,115,115,.3)}}
 
+/* ── CAPTURE PATH OVERLAY ── */
+#cap-overlay{position:absolute;top:0;left:0;pointer-events:none;z-index:10;overflow:visible}
+.cap-path-line{stroke:rgba(255,200,50,.55);stroke-width:2.5;stroke-dasharray:6 4;
+  fill:none;animation:dash-anim 1s linear infinite;marker-end:url(#arr)}
+@keyframes dash-anim{to{stroke-dashoffset:-20}}
+.cap-path-line.alt{stroke:rgba(100,200,255,.55)}
+.cell.chain-step{background:rgba(255,180,0,.18)!important}
+.cell.alt-step{background:rgba(80,180,255,.18)!important}
+
+/* Capture count badge on pieces */
+.cap-badge{position:absolute;top:-4px;right:-4px;background:#E53935;color:#fff;
+  border-radius:50%;width:16px;height:16px;font-size:.55rem;font-weight:700;
+  display:flex;align-items:center;justify-content:center;z-index:5;
+  border:1.5px solid #fff;pointer-events:none;animation:badge-pop .2s ease}
+@keyframes badge-pop{from{transform:scale(0)}to{transform:scale(1)}}
+
+/* Multi-path selector toast */
+.mpaths{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);
+  background:rgba(18,9,0,.97);border:1px solid rgba(212,168,67,.4);border-radius:12px;
+  padding:10px 16px;z-index:700;display:none;text-align:center;
+  box-shadow:0 4px 20px rgba(0,0,0,.8)}
+.mpaths.on{display:block;animation:fadeUp .2s ease}
+.mpaths-lbl{font-size:.72rem;color:var(--gold-l);margin-bottom:8px}
+.mpath-btn{display:inline-block;margin:3px;padding:6px 14px;border-radius:8px;
+  border:1px solid rgba(212,168,67,.35);background:rgba(212,168,67,.08);
+  color:var(--cream);font-size:.72rem;cursor:pointer;transition:all .15s}
+.mpath-btn:hover{background:rgba(212,168,67,.2);border-color:rgba(212,168,67,.7)}
+.mpath-btn.active{background:rgba(212,168,67,.3);border-color:var(--gold)}
+
 /* Multi-capture animation */
 .piece.jumping{
   animation:jump-piece .25s cubic-bezier(.4,0,.2,1);
@@ -397,7 +426,7 @@ body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
         </div>
       </div>
       <div class="ic">
-        <div class="hn" id="hn">⚠️ ပြိုင်ဘက်က ဖမ်းမစားခဲ့ပါ!<br>Huff လုပ်ချင်ပါသလား?</div>
+        <div class="hn" id="hn">⚠️ ပြိုင်ဘက်က ဖမ်းမစားခဲ့ပါ!<br>Huff လုပ်ချင်ပါသလား? <span id="huff-timer" style="font-weight:700"></span></div>
         <button class="bhuff" id="bhuff" onclick="doHuff()">💨 Huff — ကျောက်ဖယ်ရှားမည်</button>
         <button class="brsg" onclick="doResign()">🏳️ ဆုံးနိုင်ခြင်း</button>
       </div>
@@ -425,9 +454,24 @@ body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;
           <div class="bcols" id="col-lbl"></div>
           <div class="bmain">
             <div class="brows" id="row-lbl"></div>
-            <div id="board"></div>
+            <div id="board" style="position:relative">
+              <svg id="cap-overlay" width="0" height="0" style="position:absolute;top:0;left:0;pointer-events:none;z-index:10;overflow:visible">
+                <defs>
+                  <marker id="arr" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L6,3 z" fill="rgba(255,200,50,.75)"/>
+                  </marker>
+                  <marker id="arr-alt" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L6,3 z" fill="rgba(100,200,255,.75)"/>
+                  </marker>
+                </defs>
+              </svg>
+            </div>
           </div>
         </div>
+      </div>
+      <div class="mpaths" id="mpaths">
+        <div class="mpaths-lbl">📍 ဖမ်းနိုင်သောလမ်း ၂ ခု ရှိသည် — ရွေးပါ</div>
+        <div id="mpath-btns"></div>
       </div>
 
       <!-- My bar (bottom of board) -->
@@ -575,6 +619,7 @@ let fbReady=false;
 let unsub=null,unsubChat=null;
 let ver=0;
 let huffOn=false,huffAt=null;
+let huffTimerInterval=null,huffTimerSec=0;
 let leaving=false,winShown=false;
 
 window.addEventListener('fbReady',()=>{fbReady=true;$s('lst','');});
@@ -690,58 +735,128 @@ function normalMoves(r,c,t,bs){
   return mv;
 }
 
+
 /* ═══════════════════════════════════
-   CELL CLICK
+   CELL CLICK + EXECUTE MOVE
+   ───────────────────────────────────
+   Multi-hop capture flow:
+   1. Player clicks own piece → pick() shows first-step targets
+   2. Player clicks a target  → if more hops exist, show next targets
+                                 if no more hops, animate full path
+   3. Player can branch (2 ways to eat 3 pieces) → both shown, player chooses
+
+   State:
+     chainOrigin  = {r,c} where the piece started
+     chainPaths   = all max-length paths still in play
+     chainDone    = steps committed so far (index into paths)
 ═══════════════════════════════════ */
+
+let chainOrigin=null;  // board coords of piece being moved
+let chainPaths=[];     // current candidate paths (each is array of steps)
+let chainDone=0;       // how many steps committed
+
 function onCell(r,c){
   if(over)return;
   if(huffOn&&turn===myColor){toast('⚠️ ဦးစွာ Huff ဆုံးဖြတ်ပါ');return;}
   if(turn!==myColor){toast('⏳ သင့်အလှည့် မဟုတ်သေးပါ');return;}
+
   if(sel){
-    const h=legals.find(m=>m.r===r&&m.c===c);
-    if(h){execMove(sel.r,sel.c,h);return;}
-    if(board[r][c]!==E&&isOwn(board[r][c],turn)){clearSel();pick(r,c);return;}
-    clearSel();draw();return;
+    const hit=legals.find(m=>m.r===r&&m.c===c);
+    if(hit){
+      // A legal destination was clicked
+      if(hit.isCap){
+        commitCapStep(hit);
+      } else {
+        doNormalMove(sel.r,sel.c,hit);
+      }
+      return;
+    }
+    // Clicked own piece while in selection (and NOT mid-chain) → reselect
+    if(chainDone===0&&board[r][c]!==E&&isOwn(board[r][c],turn)){
+      clearSel();pick(r,c);return;
+    }
+    // Clicked elsewhere mid-chain: ignore (must continue chain or nothing)
+    if(chainDone===0){clearSel();draw();}
+    return;
   }
   if(board[r][c]!==E&&isOwn(board[r][c],turn))pick(r,c);
 }
 
+/* Start selection on a piece */
 function pick(r,c){
+  clearCapOverlay();
   const ac=allCaps(turn,board),ml=maxCapLen(ac);
   if(ml>0){
     const en=ac.find(e=>e.r===r&&e.c===c);
     if(!en){toast('⚔️ ဤကျောက်က အများဆုံးဖမ်းနိုင်မှုမရှိ');return;}
     const mp=en.paths.filter(p=>p.length===ml);
-    sel={r,c};legals=[];
-    const seen=new Set();
-    for(const path of mp){
-      const s0=path[0],key=`${s0.r},${s0.c}`;
-      if(!seen.has(key)){seen.add(key);legals.push({r:s0.r,c:s0.c,isCap:true,paths:mp.filter(p=>p[0].r===s0.r&&p[0].c===s0.c)});}
-    }
+    chainOrigin={r,c};chainPaths=mp;chainDone=0;
+    sel={r,c};
+    legals=buildLegalsAtStep(mp,0);
+    // Show path overlay (deduplicate by first-step destination)
+    const seen=new Set();const uniqPaths=[];
+    for(const p of mp){const k=p.map(s=>`${s.r},${s.c}`).join('|');if(!seen.has(k)){seen.add(k);uniqPaths.push(p);}}
+    if(uniqPaths.length)showCapPaths(r,c,uniqPaths.slice(0,4));
   } else {
     const mv=normalMoves(r,c,turn,board);
     if(!mv.length){toast('⚠️ ဤကျောက်မှ ရွေ့နိုင်သောနေရာမရှိ');return;}
+    chainOrigin=null;chainPaths=[];chainDone=0;
     sel={r,c};legals=mv.map(m=>({...m,isCap:false}));
   }
   draw();
 }
 
-/* ═══════════════════════════════════
-   EXECUTE MOVE
-═══════════════════════════════════ */
-async function execMove(fr,fc,mv){
+/* Build the set of legal landing squares at step index `step` from `paths` */
+function buildLegalsAtStep(paths,step){
+  const seen=new Set(),out=[];
+  for(const path of paths){
+    if(path.length<=step)continue;
+    const s=path[step],key=`${s.r},${s.c}`;
+    if(!seen.has(key)){
+      seen.add(key);
+      out.push({r:s.r,c:s.c,isCap:true,
+        subPaths:paths.filter(p=>p.length>step&&p[step].r===s.r&&p[step].c===s.c)
+      });
+    }
+  }
+  return out;
+}
+
+/* Commit one capture step; show next options or finalise */
+function commitCapStep(hit){
+  const stepIdx=chainDone;
+  chainDone++;
+
+  // Filter paths that went through this step
+  chainPaths=hit.subPaths;
+
+  // Are there more steps in any of these paths?
+  const hasMore=chainPaths.some(p=>p.length>chainDone);
+
+  if(hasMore){
+    // Show next capture options from the current landing square
+    sel={r:hit.r,c:hit.c};
+    legals=buildLegalsAtStep(chainPaths,chainDone);
+    draw();
+  } else {
+    // All paths end here — execute the full animation
+    const fullPath=chainPaths[0]; // pick first (all end at same place)
+    const origin=chainOrigin;
+    clearSel();
+    lastF={r:origin.r,c:origin.c};
+    draw();
+    applyPath(origin.r,origin.c,fullPath).then(()=>finish(false,null));
+  }
+}
+
+/* Normal (non-capture) move */
+function doNormalMove(fr,fc,mv){
   const ac=allCaps(turn,board),had=ac.length>0;
   lastF={r:fr,c:fc};
-  if(mv.isCap){
-    clearSel();draw();
-    await applyPath(fr,fc,mv.paths[0]);
-    finish(false,null);
-  } else {
-    board[mv.r][mv.c]=board[fr][fc];board[fr][fc]=E;
-    lastT={r:mv.r,c:mv.c};promote(mv.r,mv.c);
-    addLog(`${turn===B?'⬛':'⬜'} ${cl(fc)}${fr+1}→${cl(mv.c)}${mv.r+1}`);
-    clearSel();finish(had,had?{r:fr,c:fc}:null);
-  }
+  board[mv.r][mv.c]=board[fr][fc];board[fr][fc]=E;
+  lastT={r:mv.r,c:mv.c};promote(mv.r,mv.c);
+  addLog(`${turn===B?'⬛':'⬜'} ${cl(fc)}${fr+1}→${cl(mv.c)}${mv.r+1}`);
+  clearSel();finish(had,had?{r:fr,c:fc}:null);
 }
 
 // Helper: get the DOM cell element for a given board (r,c)
@@ -843,10 +958,41 @@ window.doHuff=function(){
   clearHuff();ver++;
   push({board:board.map(r=>[...r]),turn,ver,over:false,winner:null,
     capBy:{[B]:[...capBy[B]],[W]:[...capBy[W]]},
-    lastF,lastT,lastLog:glog[0]||'',huffAvail:false,huffPos:null,huffFor:null});
+    lastF,lastT,lastLog:glog[0]||'',huffAvail:false,huffPos:null,huffFor:null,
+    huffNotif:{by:myName,at:`${cl(c)}${r+1}`,ts:Date.now()}});
   draw();uiUpdate();
 };
-function clearHuff(){huffOn=false;huffAt=null;$('bhuff').classList.remove('on');$('hn').classList.remove('on');}
+function clearHuff(){
+  huffOn=false;huffAt=null;
+  clearInterval(huffTimerInterval);huffTimerInterval=null;huffTimerSec=0;
+  $('bhuff').classList.remove('on');$('hn').classList.remove('on');
+  $s('huff-timer','');
+}
+
+function startHuffTimer(){
+  // 30s countdown — if expires, auto-huff (take the piece)
+  huffTimerSec=30;
+  updateHuffTimerUI();
+  clearInterval(huffTimerInterval);
+  huffTimerInterval=setInterval(()=>{
+    huffTimerSec--;
+    updateHuffTimerUI();
+    if(huffTimerSec<=0){
+      clearInterval(huffTimerInterval);
+      toast('⏰ 30 စက္ကန့် ကျော်သွားသည် — Huff အလိုအလျောက် ဖယ်ရှားသည်!');
+      addLog('⏰ Auto-Huff! (30s ကျော်)');
+      doHuff();
+    }
+  },1000);
+}
+
+function updateHuffTimerUI(){
+  const el=$('huff-timer');
+  if(el){
+    el.textContent=`(${huffTimerSec}s)`;
+    el.style.color=huffTimerSec<=10?'#E57373':'#F0CC72';
+  }
+}
 window.doResign=function(){
   if(over)return;
   if(!confirm('ဆုံးနိုင်ကြောင်း သေချာပါသလား?'))return;
@@ -941,7 +1087,15 @@ function applyRemote(st){
   if(st.huffAvail&&st.huffFor===myColor&&st.huffPos){
     huffOn=true;huffAt=st.huffPos;
     $('bhuff').classList.add('on');$('hn').classList.add('on');
-    toast('💨 ပြိုင်ဘက်က ဖမ်းမစားခဲ့! Huff ခွင့်ရှိ!');
+    toast('💨 ပြိုင်ဘက်က ဖမ်းမစားခဲ့! 30s အတွင်း Huff ခွင့်ရှိ!');
+    startHuffTimer();
+  }
+  // Huff notification — opponent took a piece via huff
+  if(st.huffNotif&&st.huffNotif.ts&&(!window._lastHuffTs||st.huffNotif.ts>window._lastHuffTs)){
+    window._lastHuffTs=st.huffNotif.ts;
+    const oppName=st.huffNotif.by||'ပြိုင်ဘက်';
+    toast(`💨 ${oppName} က Huff ဖြင့် ${st.huffNotif.at} မှ ကောင်ဖမ်းကောက်သွားသည်!`);
+    sysChat(`💨 ${oppName} က Huff ဖြင့် ${st.huffNotif.at} ကောင်ကို ဖမ်းကောက်သွားသည်!`);
   }
   draw();uiUpdate();
   if(st.over&&st.winner!=null)showWin(st.winner===myColor,st.winner===B?'မဲ':'ဖြူ');
@@ -968,6 +1122,7 @@ function showWin(iWon,wn){
 
 window.doLeave=function(){
   if(leaving)return;leaving=true;over=true;
+  clearInterval(huffTimerInterval);huffTimerInterval=null;
   try{if(typeof unsub==='function')unsub();}catch(e){}
   try{if(typeof unsubChat==='function')unsubChat();}catch(e){}
   unsub=null;unsubChat=null;
@@ -1050,6 +1205,20 @@ function draw(){
         p.className=`piece ${isB(board[r][c])?'bp':'wp'}${isK(board[r][c])?' kp':''}`;
         if(isSel)p.classList.add('sp');
         if(huffOn&&huffAt&&huffAt.r===r&&huffAt.c===c)p.classList.add('hp');
+        // Show capture count badge if this piece can make multi-captures this turn
+        if(turn===myColor&&isOwn(board[r][c],turn)){
+          const ac2=allCaps(turn,board);
+          const en2=ac2.find(e=>e.r===r&&e.c===c);
+          if(en2&&en2.paths.length>0){
+            const ml2=maxCapLen(ac2);
+            const mp2=en2.paths.filter(px=>px.length===ml2);
+            if(mp2.length>0&&mp2[0].length>1){
+              const badge=document.createElement('div');
+              badge.className='cap-badge';badge.textContent=mp2[0].length;
+              p.appendChild(badge);
+            }
+          }
+        }
         cell.appendChild(p);
       } else if(mv&&!isSel){
         const d=document.createElement('div');
@@ -1107,7 +1276,7 @@ function addLog(t){
   const el=$('logul');if(!el)return;el.innerHTML='';
   for(const e of glog){const li=document.createElement('li');li.textContent=e;el.appendChild(li);}
 }
-function clearSel(){sel=null;legals=[];}
+function clearSel(){sel=null;legals=[];chainOrigin=null;chainPaths=[];chainDone=0;clearCapOverlay();}
 
 /* ═══════════════════════════════════
    SHOW GAME SCREEN
@@ -1119,22 +1288,22 @@ function showGame(){
 
   // My card (left panel)
   $s('my-nm',myName);
-  $s('my-rl',isBlk?'⬛ မဲ ':'⬜ ဖြူ');
+  $s('my-rl',isBlk?'⬛ မဲ — ကစားဦးမည်':'⬜ ဖြူ');
   $('my-av').className=`pav ${isBlk?'av-b':'av-w'}`;
   $s('my-av',isBlk?'⬛':'⬜');
 
   // Opp card (right panel)
   $('opp-av').className=`pav ${isBlk?'av-w':'av-b'}`;
   $s('opp-av',isBlk?'⬜':'⬛');
-  $s('opp-rl',isBlk?'⬜ ဖြူ':'⬛ မဲ ');
+  $s('opp-rl',isBlk?'⬜ ဖြူ':'⬛ မဲ — ကစားဦးမည်');
 
   // My bar (bottom bar)
   $s('my-pnm',myName);
-  $s('my-prl',isBlk?'မဲ ':'ဖြူ');
+  $s('my-prl',isBlk?'မဲ — ကစားဦးမည်':'ဖြူ');
   $('my-pc').className=`pbpc ${isBlk?'b':'w'}`;
 
   // Opp bar (top bar)
-  $s('opp-prl',isBlk?'ဖြူ':'မဲ ');
+  $s('opp-prl',isBlk?'ဖြူ':'မဲ — ကစားဦးမည်');
   $('opp-pc').className=`pbpc ${isBlk?'w':'b'}`;
 
   buildCoords();draw();uiUpdate();
@@ -1167,7 +1336,104 @@ function buildCoords(){
 }
 
 /* ═══════════════════════════════════
-   INIT
+   CAPTURE PATH OVERLAY
+═══════════════════════════════════ */
+let highlightedPaths=[];   // [{steps,color}] for overlay drawing
+let selectedPathIdx=-1;    // which path variant is "active" (-1 = all)
+
+function cellCenter(r,c){
+  // board coords → display coords → pixel center
+  const dr=myColor===B?7-r:r;
+  const dc=myColor===B?7-c:c;
+  const cell=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--cell'))||50;
+  return{x:dc*cell+cell/2, y:dr*cell+cell/2};
+}
+
+function drawCapOverlay(){
+  const svg=$('cap-overlay');
+  if(!svg)return;
+  // clear previous
+  while(svg.children.length>1)svg.removeChild(svg.lastChild);
+  if(!highlightedPaths.length)return;
+
+  const cell=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--cell'))||50;
+  const sz=cell*8;
+  svg.setAttribute('width',sz);
+  svg.setAttribute('height',sz);
+
+  for(let pi=0;pi<highlightedPaths.length;pi++){
+    const{steps,origin,color}=highlightedPaths[pi];
+    if(selectedPathIdx>=0&&pi!==selectedPathIdx)continue;
+    const isAlt=color==='alt';
+    let pr=origin.r,pc=origin.c;
+    for(const s of steps){
+      const a=cellCenter(pr,pc),b=cellCenter(s.r,s.c);
+      // shorten line a bit so arrow doesn't overlap piece
+      const dx=b.x-a.x,dy=b.y-a.y,len=Math.sqrt(dx*dx+dy*dy);
+      const ex=b.x-dx/len*8,ey=b.y-dy/len*8;
+      const line=document.createElementNS('http://www.w3.org/2000/svg','line');
+      line.setAttribute('x1',a.x);line.setAttribute('y1',a.y);
+      line.setAttribute('x2',ex);line.setAttribute('y2',ey);
+      line.setAttribute('class',`cap-path-line${isAlt?' alt':''}`);
+      line.setAttribute('marker-end',isAlt?'url(#arr-alt)':'url(#arr)');
+      svg.appendChild(line);
+      pr=s.r;pc=s.c;
+    }
+  }
+}
+
+function clearCapOverlay(){
+  highlightedPaths=[];selectedPathIdx=-1;
+  const svg=$('cap-overlay');
+  if(svg){while(svg.children.length>1)svg.removeChild(svg.lastChild);}
+  const mp=$('mpaths');if(mp)mp.classList.remove('on');
+}
+
+/* Build capture-path highlights for a selected piece */
+function showCapPaths(r,c,paths){
+  // Group paths by their first divergence point → assign colors
+  highlightedPaths=paths.map((p,i)=>({
+    origin:{r,c},
+    steps:p,
+    color:i===0?'gold':'alt'
+  }));
+
+  // If >1 unique path show the multi-path UI
+  if(paths.length>1){
+    const mp=$('mpaths');
+    const btns=$('mpath-btns');
+    if(mp&&btns){
+      btns.innerHTML='';
+      paths.forEach((p,i)=>{
+        const b=document.createElement('button');
+        b.className=`mpath-btn${i===0?' active':''}`;
+        b.textContent=`လမ်း ${i===1?'②':'①'} (${p.length} ကောင်)`;
+        b.onclick=()=>{
+          selectedPathIdx=i;
+          document.querySelectorAll('.mpath-btn').forEach((x,j)=>x.classList.toggle('active',j===i));
+          drawCapOverlay();
+        };
+        btns.appendChild(b);
+      });
+      // "show all" btn
+      const all=document.createElement('button');
+      all.className='mpath-btn active';
+      all.textContent='အားလုံးကြည့်';
+      all.onclick=()=>{
+        selectedPathIdx=-1;
+        document.querySelectorAll('.mpath-btn').forEach(x=>x.classList.remove('active'));
+        all.classList.add('active');
+        drawCapOverlay();
+      };
+      btns.insertBefore(all,btns.firstChild);
+      selectedPathIdx=-1;
+      mp.classList.add('on');
+    }
+  }
+  drawCapOverlay();
+}
+
+/* ═══════════════════════════════════
 ═══════════════════════════════════ */
 $('inp-name').addEventListener('keydown',e=>{if(e.key==='Enter')createRoom();});
 $('inp-code').addEventListener('keydown',e=>{if(e.key==='Enter')joinRoom();});
